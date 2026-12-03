@@ -32,9 +32,10 @@ class BaseFractionallySpacedDfe(BaseCanonicalDfe):
     R_{N_i N_j}(D) = ell*noise_var*delta_ij.
     SNR_MFB = E_x*||h||**2/noise_var.
 
-  ``n_taps`` is the number of finite FIR taps PER polyphase branch.
+  ``N_taps`` is the number of finite FIR taps PER polyphase branch.
   This implementation is a centered truncation of the ideal polyphase FF;
   it is not the optimal finite-length jointly designed DFE.
+  Feedforward defaults to branch convolution; the composite FIR is a reference.
   """
 
   g: Array = field(default_factory=lambda: np.array([1.0 + 0j]))
@@ -42,7 +43,9 @@ class BaseFractionallySpacedDfe(BaseCanonicalDfe):
   oversampling: int = 2
   symbol_energy: float = 1.0
   noise_var: float = 0.1
-  n_taps: int = 129
+  N_taps: int = 129
+  N_fft: Optional[int] = getattr(BaseCanonicalDfe, "N_fft", None)  # Support the canonical FFT name.
+  feedforward_method: Literal["polyphase", "composite"] = "polyphase"
 
   h_branch: Array = field(init=False, repr=False)
   h_index: Array = field(init=False, repr=False)
@@ -52,16 +55,19 @@ class BaseFractionallySpacedDfe(BaseCanonicalDfe):
   w_branch_bins: Array = field(init=False, repr=False)
 
   def __post_init__(self) -> None:
-    if self.n_taps <= 0 or self.n_taps % 2 != 1:
-      raise ValueError('polyphase n_taps must be a positive odd integer')
+    if self.N_taps <= 0 or self.N_taps % 2 != 1:
+      raise ValueError('polyphase N_taps must be a positive odd integer')
     if self.symbol_energy <= 0 or self.noise_var <= 0:
       raise ValueError('symbol_energy and noise_var must be positive')
+
+    if self.feedforward_method not in ("polyphase", "composite"):
+      raise ValueError("feedforward_method must be 'polyphase' or 'composite'")
 
     # Preserve the existing FSE pulse indexing, matched energy and Q(D).
     # The LE baseline is used only as a polyphase geometry/reference object.
     reference = BaseFse(
       g=self.g, g_index=self.g_index, oversampling=self.oversampling,
-      n_taps=self.n_taps, n_fft=self.n_fft, criterion=self.criterion,
+      N_taps=self.N_taps, N_fft=self.N_fft, criterion=self.criterion,
       symbol_energy=self.symbol_energy, noise_var=self.noise_var, eps=self.eps,
     )
     self.q = reference.q.copy()
@@ -86,10 +92,10 @@ class BaseFractionallySpacedDfe(BaseCanonicalDfe):
     self.w_branch_bins = (
       np.conj(self.h_bins) * self._w_bins[np.newaxis, :] / (self.oversampling * self.h_norm)
     )
-    half = self.n_taps // 2
+    half = self.N_taps // 2
     self.w_branch_index = np.arange(-half, half + 1, dtype=int)
     periodic = np.fft.ifft(self.w_branch_bins, axis=1)
-    self.w_branch = periodic[:, np.mod(self.w_branch_index, self.n_fft)].astype(self.dtype)
+    self.w_branch = periodic[:, np.mod(self.w_branch_index, self.N_fft)].astype(self.dtype)
     return self.w_branch.copy()
 
   def polyphaseQBins(self) -> Array:
@@ -104,30 +110,76 @@ class BaseFractionallySpacedDfe(BaseCanonicalDfe):
 
   def compositeTaps(self) -> tuple[Array, Array]:
     """Interleave w_branch[i,m] as high-rate lag ell*m+i (as in BaseFse)."""
-    lag = (
-      self.oversampling * self.w_branch_index[np.newaxis, :]
-      + np.arange(self.oversampling)[:, np.newaxis]
-    ).ravel()
+    # build high rate lag for each interleaved high-rate coeffs
+    lag = (self.oversampling * self.w_branch_index[np.newaxis, :] + np.arange(self.oversampling)[:, np.newaxis]).ravel()
     values = self.w_branch.ravel()
     index = np.arange(lag.min(), lag.max() + 1, dtype=int)
     taps = np.zeros(index.size, dtype=np.complex128)
     taps[lag - index[0]] = values
     return index, taps.astype(self.dtype)
 
-  def feedforwardSamples(self, received: Array, n_symbols: Optional[int] = None) -> Array:
-    """Calculate symbol-rate feedforward output from high-rate receive samples."""
-    received = np.asarray(received, dtype=self.dtype).reshape(-1)
-    if n_symbols is None:
-      n_symbols = len(received) // self.oversampling
-    if n_symbols < 0:
-      raise ValueError('n_symbols must be nonnegative')
+  def feedforwardPolyphase(self, received: Array, N_symbols: Optional[int] = None) -> Array:
+    """Convolve the symbol-rate branches Y_i[k] = r[ell*k-i] and sum."""
+    received = np.asarray(received, dtype=self.dtype).reshape(-1).astype(np.complex128, copy=False)
+    ell = self.oversampling
+    if N_symbols is None:
+      N_symbols = received.size // ell
+    if N_symbols < 0:
+      raise ValueError('N_symbols must be nonnegative')
+
+    output = np.zeros(N_symbols, dtype=np.complex128)
+    if received.size == 0 or N_symbols == 0:
+      return output.astype(self.dtype, copy=False)
+
+    k = np.arange(N_symbols, dtype=int)
+    for i in range(ell):
+      # The first valid branch sample has physical symbol index start.
+      phase = (-i) % ell
+      start = (phase + i) // ell
+      y = received[phase::ell]
+      if y.size == 0:
+        continue
+
+      taps = self.w_branch[i].astype(np.complex128, copy=False)
+      filtered = fftconvolve(y, taps, mode='full')
+      indices = k - start - self.w_branch_index[0]
+      valid = (indices >= 0) & (indices < filtered.size)
+      output[valid] += filtered[indices[valid]]
+
+    return output.astype(self.dtype, copy=False)
+
+  def feedforwardComposite(self, received: Array, N_symbols: Optional[int] = None) -> Array:
+    """Reference high-rate convolution followed by symbol-rate sampling."""
+    received = np.asarray(received, dtype=self.dtype).reshape(-1).astype(np.complex128, copy=False)
+    if N_symbols is None:
+      N_symbols = received.size // self.oversampling
+    if N_symbols < 0:
+      raise ValueError('N_symbols must be nonnegative')
+
+    output = np.zeros(N_symbols, dtype=np.complex128)
+    if received.size == 0 or N_symbols == 0:
+      return output.astype(self.dtype, copy=False)
+
     index, taps = self.compositeTaps()
-    filtered = fftconvolve(received, taps, mode='full')
-    indices = self.oversampling * np.arange(n_symbols) - index[0]
-    output = np.zeros(n_symbols, dtype=self.dtype)
-    valid = (indices >= 0) & (indices < len(filtered))
+    filtered = fftconvolve(received, taps.astype(np.complex128, copy=False), mode='full')
+    indices = self.oversampling * np.arange(N_symbols, dtype=int) - index[0]
+    valid = (indices >= 0) & (indices < filtered.size)
     output[valid] = filtered[indices[valid]]
-    return output
+    return output.astype(self.dtype, copy=False)
+
+  def feedforwardSamples(
+    self,
+    received: Array,
+    N_symbols: Optional[int] = None,
+    method: Optional[Literal["polyphase", "composite"]] = None,
+  ) -> Array:
+    """Select the FF implementation; inherited apply() uses feedforward_method."""
+    method = self.feedforward_method if method is None else method
+    if method == "polyphase":
+      return self.feedforwardPolyphase(received, N_symbols)
+    if method == "composite":
+      return self.feedforwardComposite(received, N_symbols)
+    raise ValueError("method must be 'polyphase' or 'composite'")
 
   def finiteCascade(self) -> tuple[Array, Array]:
     """Return symbol-domain equivalent channel of the actual finite FS feedforward."""

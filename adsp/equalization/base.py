@@ -19,6 +19,23 @@ class BaseEqualizer:
       raise ValueError(f"eps must be > 0, got {self.eps}.")
 
   @staticmethod
+  def _hasUnitCircleNull(correlation: Array) -> bool:
+    """Catch off-grid unit-circle zeros of low-order correlation polynomials.
+
+    Limit the polynomial degree to 16: higher-order root finding is poorly
+    conditioned. Long responses still require adequate FFT-grid resolution.
+    """
+    values = np.asarray(correlation, dtype=np.complex128).reshape(-1)
+    active = np.flatnonzero(abs(values) > 1e-12 * max(1.0, np.max(abs(values))))
+    if active.size < 2:
+      return False
+    polynomial = values[active[0]:active[-1] + 1]
+    if polynomial.size > 17:
+      return False
+    roots = np.roots(polynomial[::-1])
+    return bool(np.any(abs(abs(roots) - 1.0) < 1e-7))
+
+  @staticmethod
   def responseFromTaps(taps: Array, tap_index: Array, normalized_frequency: Array) -> Array:
     """
     Evaluate A(D) = sum_k a(k) D^k on D = exp(-j*2*pi*f).

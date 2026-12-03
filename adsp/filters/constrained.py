@@ -9,22 +9,22 @@ import numpy as np
 class MonicSignLMS:
   """Adapt a residual FIR while holding its leading coefficient equal to one."""
 
-  n_taps: int = 3
+  N_taps: int = 3
   mu: float = 0.01
 
   def __post_init__(self):
-    if self.n_taps < 2 or self.mu <= 0:
+    if self.N_taps < 2 or self.mu <= 0:
       raise ValueError("Use at least two taps and a positive mu.")
-    self.w = np.r_[1.0, np.zeros(self.n_taps - 1)]
+    self.w = np.r_[1.0, np.zeros(self.N_taps - 1)]
 
   def __call__(self, x, d, train=True):
     x, d = np.asarray(x, dtype=float), np.asarray(d, dtype=float)
-    padded = np.pad(x, (self.n_taps - 1, 0))
+    padded = np.pad(x, (self.N_taps - 1, 0))
     output = np.empty(len(d))
-    history = np.empty((len(d) + 1, self.n_taps))
+    history = np.empty((len(d) + 1, self.N_taps))
     history[0] = self.w
     for k in range(len(d)):
-      reg = padded[k:k + self.n_taps][::-1]
+      reg = padded[k:k + self.N_taps][::-1]
       output[k] = self.w @ reg
       if train:
         self.w -= 2 * self.mu * np.sign(output[k]) * reg

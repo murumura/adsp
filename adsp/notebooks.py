@@ -1,7 +1,7 @@
 """Keep Jupyter's displayed results out of saved notebook source files."""
 
 
-def clear_outputs_before_save(model, **kwargs):
+def clearOutputsBeforeSave(model, **kwargs):
   """Jupyter ContentsManager pre-save hook; displayed kernel outputs remain in the UI."""
   if model.get("type") != "notebook":
     return

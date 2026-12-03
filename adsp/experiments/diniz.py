@@ -5,7 +5,7 @@ from scipy.optimize import brentq
 
 from adsp import filters as af
 from adsp.correlation import ar1theoR
-from adsp.statistics import eigenvalue_spread
+from adsp.statistics import eigenvalueSpread
 
 SYSTEM_TAPS = np.array([0.1, 0.3, 0.0, -0.2, -0.4, -0.7, -0.4, -0.2])
 QAM_CHANNEL = np.array([0.34 - 0.27j, 0.87 + 0.43j, 0.34 - 0.21j])
@@ -55,36 +55,36 @@ FIXED_LATTICE_WEIGHTS = np.array([
 ])
 
 
-def pole_for_spread(spread, *, n_taps=8):
+def pole_for_spread(spread, *, N_taps=8):
   """Solve for stationary AR(1) eigenvalue spread rather than a coarse grid search."""
-  if spread < 1 or n_taps < 2:
-    raise ValueError("spread >= 1 and n_taps >= 2 are required.")
+  if spread < 1 or N_taps < 2:
+    raise ValueError("spread >= 1 and N_taps >= 2 are required.")
   if spread == 1:
     return 0.0
-  return brentq(lambda pole: eigenvalue_spread(ar1theoR(pole, n_taps)) - spread, 0.0, 0.99999)
+  return brentq(lambda pole: eigenvalueSpread(ar1theoR(pole, N_taps)) - spread, 0.0, 0.99999)
 
 
-def membership_models(*, n_taps=8, noise_var=1e-4, spread=20):
+def membership_models(*, N_taps=8, noise_var=1e-4, spread=20):
   from functools import partial
   models = {}
   for order in (0, 1, 4):
-    models[f"AP P={order}"] = partial(af.AffineProjection, filter_order=n_taps - 1, mu=0.18, P=order, delta=1e-6)
-    models[f"SM-AP P={order}"] = partial(af.SMAffineProjection, filter_order=n_taps - 1,
+    models[f"AP P={order}"] = partial(af.AffineProjection, filter_order=N_taps - 1, mu=0.18, P=order, delta=1e-6)
+    models[f"SM-AP P={order}"] = partial(af.SMAffineProjection, filter_order=N_taps - 1,
                                          gamma_bar=np.sqrt(5 * noise_var), P=order, delta=1e-6)
   if spread == 20:
     for order, factor in enumerate((5, 7, 17)):
-      models[f"SM-PUAP P={order}"] = partial(af.SMPartialUpdateAffineProjection, filter_order=n_taps - 1,
+      models[f"SM-PUAP P={order}"] = partial(af.SMPartialUpdateAffineProjection, filter_order=N_taps - 1,
                                              gamma_bar=np.sqrt(factor * noise_var), P=order, max_update=5, delta=1e-3,
                                              selector_mode="topEnergy")
   return models
 
 
 def tracking_theory(lam, *, coefficient_memory=0.999, coefficient_noise_var=0.033, input_variance=1.0, noise_var=0.01,
-                    n_taps=8):
+                    N_taps=8):
   denominator = coefficient_memory * (1 + lam**2) - lam * (1 + coefficient_memory**2)
   if abs(denominator) < 1e-15:
     raise ValueError("Tracking expression is singular for these memory factors.")
   ratio = (1 - lam) / (1 + lam) - (1 - coefficient_memory) / (1 + coefficient_memory)
-  lag = n_taps * coefficient_noise_var * input_variance * ratio / denominator
-  memory = n_taps * (1 - lam) / (1 + lam) * noise_var
+  lag = N_taps * coefficient_noise_var * input_variance * ratio / denominator
+  memory = N_taps * (1 - lam) / (1 + lam) * noise_var
   return {"lag": lag, "memory": memory, "excess_mse": lag + memory}

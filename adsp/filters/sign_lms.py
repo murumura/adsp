@@ -70,7 +70,7 @@ class QuantizedSharedLMS(BaseLMS):
       lambda_max=float(lam_max),
       lambda_min=float(lam_min),
       trace_R=float(tr),
-      eigenvalue_spread=float(spread),
+      eigenvalueSpread=float(spread),
     )
 
     if verbose:

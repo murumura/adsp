@@ -26,71 +26,77 @@ class BaseDfe(BaseEqualizer):
   self.w contains the actual LTI coefficients of W(D) = sum_k w(k) D^k.
   """
 
-  n_ff: int = 1
-  n_fb: int = 0
+  N_ff: int = 1
+  N_fb: int = 0
   constellation: Array = field(default_factory=lambda: np.array([-1.0, 1.0]))
   init_coef: Optional[Array] = None
   dtype: object = np.complex64
 
-  n_taps: int = field(init=False)
-  w: Array = field(init=False, repr=False)
-  ff_buf: Array = field(init=False, repr=False)
-  fb_buf: Array = field(init=False, repr=False)
+  N_taps: int = field(init=False)
+  w: Array = field(init=False, repr=False) # [N_ff + N_fb]
+  ff_buf: Array = field(init=False, repr=False) # [N_ff]
+  fb_buf: Array = field(init=False, repr=False) # [N_fb]
 
   def __post_init__(self) -> None:
     super().__post_init__()
 
-    if self.n_ff <= 0:
-      raise ValueError(f"n_ff must be > 0, got {self.n_ff}.")
-    if self.n_fb < 0:
-      raise ValueError(f"n_fb must be >= 0, got {self.n_fb}.")
+    if self.N_ff <= 0:
+      raise ValueError(f"N_ff must be > 0, got {self.N_ff}.")
+    if self.N_fb < 0:
+      raise ValueError(f"N_fb must be >= 0, got {self.N_fb}.")
 
-    self.n_taps = self.n_ff + self.n_fb
+    self.N_taps = self.N_ff + self.N_fb
     self.constellation = np.asarray(self.constellation, dtype=self.dtype).reshape(-1)
 
     if self.constellation.size == 0:
       raise ValueError("constellation must contain at least one symbol.")
 
-    self.ff_buf = np.zeros(self.n_ff, dtype=self.dtype)
-    self.fb_buf = np.zeros(self.n_fb, dtype=self.dtype)
+    self.ff_buf = np.zeros(self.N_ff, dtype=self.dtype)
+    self.fb_buf = np.zeros(self.N_fb, dtype=self.dtype)
 
     if self.init_coef is None:
-      self.w = np.zeros(self.n_taps, dtype=self.dtype)
+      self.w = np.zeros(self.N_taps, dtype=self.dtype)
     else:
       coef = np.asarray(self.init_coef, dtype=self.dtype).reshape(-1)
-      if coef.size != self.n_taps:
-        raise ValueError(f"init_coef must have {self.n_taps} coefficients, got {coef.size}.")
+      if coef.size != self.N_taps:
+        raise ValueError(f"init_coef must have {self.N_taps} coefficients, got {coef.size}.")
       self.w = coef.copy()
 
   def decision(self, y: complex) -> complex:
     """Nearest-neighbor constellation decision."""
-
+    # Finds the index of the nearest constellation point to the received signal 
+    # based on the minimum Euclidean distance.
     idx = int(np.abs(self.constellation - y).argmin())
     return self.constellation[idx].item()
 
   def makeRegressor(self, new_u: complex) -> Array:
     """Update the delay lines and return [feedforward; feedback] samples."""
-
-    if self.n_ff > 1:
+    # Only update feedforward samples, the past decisions hisotry(buffer) updated after 
+    # the current symbol already go through equlizer
+    if self.N_ff > 1:
       self.ff_buf[1:] = self.ff_buf[:-1]
     self.ff_buf[0] = new_u
+    # self.ff_buf = [u_k, u_{k-1}, ..., u_{k-N_ff-1}]
+    # self.fb_buf = [\hat{x_{k-1}}, ... \hat{x_{k-N_fb}}] aggregate of previus detected symbols
+    # where weights = [wff_{0}, ..., wff_{N_ff-1}, wfb_{1}, ... , wfb_{N_fb}]
     return np.concatenate([self.ff_buf, self.fb_buf]).astype(self.dtype, copy=False)
 
   def output(self, reg: Array) -> complex:
     """Evaluate y = w^H x for an externally prepared DFE regressor."""
 
     reg_arr = np.asarray(reg, dtype=self.dtype).reshape(-1)
-    if reg_arr.size != self.n_taps:
-      raise ValueError(f"reg must have length {self.n_taps}, got {reg_arr.size}.")
+    if reg_arr.size != self.N_taps:
+      raise ValueError(f"reg must have length {self.N_taps}, got {reg_arr.size}.")
     return np.vdot(self.w, reg_arr).item()
 
   def updateFeedback(self, y: complex, d_true: complex, training_mode: bool) -> None:
     """Shift the feedback delay line using training or decision-directed data."""
 
-    if self.n_fb == 0:
+    if self.N_fb == 0:
       return
-
-    if self.n_fb > 1:
+    # Training mode : fb_buf[0] = x_k
+    # Decision-directed mode : fb_buf[0] = \hat_{x_k}
+    if self.N_fb > 1:
       self.fb_buf[1:] = self.fb_buf[:-1]
     self.fb_buf[0] = d_true if training_mode else self.decision(y)
 
@@ -102,7 +108,8 @@ class BaseDfe(BaseEqualizer):
 
   def resetState(self, reset_coef: bool = True) -> None:
     """Reset delay lines and optionally restore the initial coefficient vector."""
-
+    # when reset_coef is true restart adative training
+    # else just clean the frame hisotry while keeping learned weights
     self.resetBuffers()
     if not reset_coef:
       return
@@ -129,7 +136,7 @@ class LmsDfe(BaseDfe):
     if not 0 <= training_samples <= len(u):
       raise ValueError("training_samples must lie between zero and len(u).")
     y, error = np.empty_like(d), np.empty_like(d)
-    self.w_hist = np.empty((len(u) + 1, self.n_taps), dtype=self.dtype)
+    self.w_hist = np.empty((len(u) + 1, self.N_taps), dtype=self.dtype)
     self.w_hist[0] = self.w
     for k in range(len(u)):
       reg = self.makeRegressor(u[k])
@@ -160,11 +167,11 @@ class RlsDfe(BaseDfe):
     super().__post_init__()
     if not 0 < self.lam <= 1 or self.delta <= 0:
       raise ValueError("Require 0 < lam <= 1 and positive delta.")
-    self.S_D = self.delta * np.eye(self.n_taps, dtype=self.dtype)
+    self.S_D = self.delta * np.eye(self.N_taps, dtype=self.dtype)
 
   def resetStates(self):
     super().resetState()
-    self.S_D = self.delta * np.eye(self.n_taps, dtype=self.dtype)
+    self.S_D = self.delta * np.eye(self.N_taps, dtype=self.dtype)
 
   def __call__(self, u, d, train=True, *, training_samples=None, reset_buffers=True):
     u, d = np.asarray(u, dtype=self.dtype), np.asarray(d, dtype=self.dtype)
@@ -176,7 +183,7 @@ class RlsDfe(BaseDfe):
     if not 0 <= training_samples <= len(u):
       raise ValueError("training_samples must lie between zero and len(u).")
     y, error = np.empty_like(d), np.empty_like(d)
-    self.w_hist = np.empty((len(u) + 1, self.n_taps), dtype=self.dtype)
+    self.w_hist = np.empty((len(u) + 1, self.N_taps), dtype=self.dtype)
     self.w_hist[0] = self.w
     for k in range(len(u)):
       reg = self.makeRegressor(u[k])

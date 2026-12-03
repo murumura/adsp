@@ -34,15 +34,15 @@ def whiten_pair(batch, *, order=1):
 
 
 def prepare(n_samples=4096, *, rng, pole=0.92):
-  colored = data.ar_process(n_samples, rng=rng, coefficients=[pole], burn_in=512)
+  colored = data.arProcess(n_samples, rng=rng, coefficients=[pole], burn_in=512)
   difference = FirWhitener(init_coef=np.array([1.0, -1.0]))(colored)
   ar = ArWhitener(ar_order=1)
   ar_white, _ = ar.fitTransform(colored, normalize=True)
   spectral = SpectralWhitener(fft_len=n_samples, smooth_len=17, max_gain=32.0, normalize_output=True)
   spectral_white = spectral.fitTransform(colored)
   signals = {
-    "Colored input": stats.rms_normalize(colored),
-    "First difference": stats.rms_normalize(difference),
+    "Colored input": stats.rmsNormalize(colored),
+    "First difference": stats.rmsNormalize(difference),
     "AR whitener": ar_white.real,
     "Spectral whitener": spectral_white.real
   }

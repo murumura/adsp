@@ -28,6 +28,9 @@ class BaseFse(BaseEqualizer):
 
   ``w_branch`` is a centered finite FIR truncation of that ideal two-sided
   response; it is not a separately optimized finite-length Wiener FIR.
+
+  Use consistent energy units for symbol_energy and noise_var: both per real
+  dimension as in the textbook, or both total complex energy as in adsp.data.
   """
 
   g: Array = field(default_factory=lambda: np.array([1.0 + 0j]))
@@ -35,8 +38,8 @@ class BaseFse(BaseEqualizer):
   oversampling: int = 2
   symbol_energy: float = 1.0
   noise_var: float = 0.1
-  n_taps: int = 81
-  n_fft: int = 8192
+  N_taps: int = 81
+  N_fft: int = 8192
   criterion: Literal["mmse", "zf"] = "mmse"
 
   h_index: Array = field(init=False, repr=False)
@@ -61,10 +64,10 @@ class BaseFse(BaseEqualizer):
       raise ValueError("g_index must be consecutive")
     if self.oversampling < 2:
       raise ValueError("oversampling must be >= 2")
-    if self.n_taps < 1 or self.n_taps % 2 != 1:
-      raise ValueError("n_taps must be a positive odd integer")
-    if self.n_fft < self.n_taps:
-      raise ValueError("n_fft must be >= n_taps")
+    if self.N_taps < 1 or self.N_taps % 2 != 1:
+      raise ValueError("N_taps must be a positive odd integer")
+    if self.N_fft < self.N_taps:
+      raise ValueError("N_fft must be >= N_taps")
     if self.symbol_energy <= 0.0 or self.noise_var <= 0.0:
       raise ValueError("symbol_energy and noise_var must be positive")
     if self.criterion not in ("zf", "mmse"):
@@ -72,6 +75,8 @@ class BaseFse(BaseEqualizer):
 
     # With T=1 and samples spaced 1/ell, this approximates continuous-time energy.
     self.h_norm = float(np.sqrt(np.vdot(self.g, self.g).real / self.oversampling))
+    if self.h_norm <= 0.0:
+      raise ValueError("g must have nonzero energy")
     self.design()
 
   @classmethod
@@ -93,36 +98,35 @@ class BaseFse(BaseEqualizer):
       valid = (g_positions >= self.g_index[0]) & (g_positions <= self.g_index[-1])
       self.h_branch[i, valid] = self.g[g_positions[valid] - self.g_index[0]]
 
-    if len(self.h_index) > self.n_fft:
-      raise ValueError("n_fft must exceed the polyphase channel length")
+    if len(self.h_index) > self.N_fft:
+      raise ValueError("N_fft must exceed the polyphase channel length")
 
     # Hi(D) sampled on the unit circle.  FFT of a periodic sequence indexed by
     # physical lag gives sum_m h_i[m] exp(-j Omega m).
-    self.h_bins = np.empty((ell, self.n_fft), dtype=np.complex128)
+    self.h_bins = np.empty((ell, self.N_fft), dtype=np.complex128)
     for i in range(ell):
-      h_periodic = np.zeros(self.n_fft, dtype=np.complex128)
-      h_periodic[np.mod(self.h_index, self.n_fft)] = self.h_branch[i]
+      h_periodic = np.zeros(self.N_fft, dtype=np.complex128)
+      h_periodic[np.mod(self.h_index, self.N_fft)] = self.h_branch[i]
       self.h_bins[i] = np.fft.fft(h_periodic)
 
-    self.s_bins = np.sum(np.abs(self.h_bins)**2, axis=0)
-    reg = ell * self.noise_var / self.symbol_energy if self.criterion == "mmse" else 0.0
-    if self.criterion == "zf" and np.min(self.s_bins) <= self.eps:
-      raise ValueError("ZF-FSE is undefined at a channel spectral zero")
-
-    self.w_bins = np.conj(self.h_bins) / (self.s_bins[None, :] + reg)
-
-    half = self.n_taps // 2
-    self.w_index = np.arange(-half, half + 1, dtype=int)
-    w_time = np.fft.ifft(self.w_bins, axis=1)
-    self.w_branch = w_time[:, np.mod(self.w_index, self.n_fft)].astype(self.dtype)
-
-    # Build Q(D) from the polyphase autocorrelations.  With the normalization
-    # used here: sum_i Hi^dagger Hi = ell ||h||^2 Q(D).
+    # sum_i Hi^dagger Hi = ell ||h||^2 Q(D).
     self.q_index = np.arange(-len(self.h_index) + 1, len(self.h_index), dtype=int)
     correlation = sum(np.correlate(hi, hi, mode="full") for hi in self.h_branch)
     self.q = correlation / (ell * self.h_norm**2)
     if not np.isclose(self.q[self.q_index == 0][0], 1.0, atol=1e-10):
       raise AssertionError("polyphase energy normalization is inconsistent")
+
+    self.s_bins = np.sum(np.abs(self.h_bins)**2, axis=0)
+    reg = ell * self.noise_var / self.symbol_energy if self.criterion == "mmse" else 0.0
+    if self.criterion == "zf" and (np.min(self.s_bins) <= self.eps or self._hasUnitCircleNull(self.q)):
+      raise ValueError("ZF-FSE is undefined at a channel spectral zero")
+
+    self.w_bins = np.conj(self.h_bins) / (self.s_bins[None, :] + reg)
+
+    half = self.N_taps // 2
+    self.w_index = np.arange(-half, half + 1, dtype=int)
+    w_time = np.fft.ifft(self.w_bins, axis=1)
+    self.w_branch = w_time[:, np.mod(self.w_index, self.N_fft)].astype(self.dtype)
 
     return self.w_branch.copy()
 
@@ -158,25 +162,78 @@ class BaseFse(BaseEqualizer):
     taps[lag - idx[0]] = vals
     return idx, taps
 
-  def apply(self, r: Array, n_symbols: Optional[int] = None) -> Array:
-    """Use all high-rate inputs but compute only symbol-rate decision outputs."""
+  def applyPolyphase(self, r: Array, N_symbols: Optional[int] = None) -> Array:
+    """Convolve the symbol-rate branches y_i[k] = r[ell*k-i] and sum."""
     _requireScipy()
     r_arr = np.asarray(r, dtype=np.complex128).reshape(-1)
-    if n_symbols is None:
-      n_symbols = len(r_arr) // self.oversampling
-    if n_symbols < 0:
-      raise ValueError("n_symbols must be nonnegative")
+    ell = self.oversampling
+    if N_symbols is None:
+      N_symbols = r_arr.size // ell
+    if N_symbols < 0:
+      raise ValueError("N_symbols must be nonnegative")
+
+    output = np.zeros(N_symbols, dtype=np.complex128)
+    if r_arr.size == 0 or N_symbols == 0:
+      return output.astype(self.dtype, copy=False)
+
+    k = np.arange(N_symbols, dtype=int)
+    for i in range(ell):
+      # The first valid y_i sample is at symbol index start, not always zero.
+      phase = (-i) % ell
+      start = (phase + i) // ell
+      y = r_arr[phase::ell]
+      if y.size == 0:
+        continue
+
+      taps = self.w_branch[i].astype(np.complex128, copy=False)
+      conv = fftconvolve(y, taps, mode="full")
+      # The convolution origin is start + w_index[0].
+      p = k - start - self.w_index[0]
+      valid = (p >= 0) & (p < conv.size)
+      output[valid] += conv[p[valid]]
+
+    return output.astype(self.dtype, copy=False)
+
+  def applyComposite(self, r: Array, N_symbols: Optional[int] = None) -> Array:
+    """Reference high-rate FIR convolution followed by symbol-rate sampling."""
+    _requireScipy()
+    r_arr = np.asarray(r, dtype=np.complex128).reshape(-1)
+    if N_symbols is None:
+      N_symbols = r_arr.size // self.oversampling
+    if N_symbols < 0:
+      raise ValueError("N_symbols must be nonnegative")
+
+    output = np.zeros(N_symbols, dtype=np.complex128)
+    if r_arr.size == 0 or N_symbols == 0:
+      return output.astype(self.dtype, copy=False)
 
     idx, taps = self.compositeTaps()
     conv = fftconvolve(r_arr, taps, mode="full")
-    p = self.oversampling * np.arange(n_symbols, dtype=int) - idx[0]
-    output = np.zeros(n_symbols, dtype=np.complex128)
-    valid = (p >= 0) & (p < len(conv))
+    p = self.oversampling * np.arange(N_symbols, dtype=int) - idx[0]
+    valid = (p >= 0) & (p < conv.size)
     output[valid] = conv[p[valid]]
     return output.astype(self.dtype, copy=False)
 
-  def __call__(self, r: Array, n_symbols: Optional[int] = None) -> Array:
-    return self.apply(r, n_symbols)
+  def apply(
+    self,
+    r: Array,
+    N_symbols: Optional[int] = None,
+    method: Literal["polyphase", "composite"] = "polyphase",
+  ) -> Array:
+    """Apply the FSE using symbol-rate branches or the composite FIR."""
+    if method == "polyphase":
+      return self.applyPolyphase(r, N_symbols)
+    if method == "composite":
+      return self.applyComposite(r, N_symbols)
+    raise ValueError("method must be 'polyphase' or 'composite'")
+
+  def __call__(
+    self,
+    r: Array,
+    N_symbols: Optional[int] = None,
+    method: Literal["polyphase", "composite"] = "polyphase",
+  ) -> Array:
+    return self.apply(r, N_symbols, method=method)
 
   def finiteError(self) -> dict[str, float]:
     """MSE decomposition of the implemented centered FIR truncation."""

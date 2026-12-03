@@ -69,7 +69,7 @@ def eqResultAlign(r, d, y, e):
   return r_aligned, d_aligned, y, e, start
 
 
-def makeEqW0(h, n_taps, delay):
+def makeEqW0(h, N_taps, delay):
   """
   Build a reference equalizer w0 for comparison.
 
@@ -88,7 +88,7 @@ def makeEqW0(h, n_taps, delay):
   h = np.asarray(h, dtype=np.complex64)
 
   Lh = len(h)
-  M = n_taps
+  M = N_taps
 
   # Convolution matrix A so that:
   #   A @ q0 = h * q0

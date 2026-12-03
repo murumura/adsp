@@ -23,7 +23,9 @@ class BaseLinearEq(BaseEqualizer):
     q(0) = 1
     R_nn(D) = noise_var Q(D)
 
-  where noise_var = N0 / 2 per real dimension in the textbook notation.
+  In textbook units, noise_var = N0 / 2 and symbol_energy is per real
+  dimension. Total complex energies also work if both quantities use those
+  units consistently, as in adsp.data's complex-valued generators.
 
   q is stored in ascending physical-lag order. q_zero_index identifies the
   array element corresponding to lag k = 0.
@@ -128,13 +130,13 @@ class BaseLinearEq(BaseEqualizer):
     phase = np.exp(-1j * omega_arr[:, None] * self.q_index[None, :])
     return (phase @ self.q).astype(self.dtype)
 
-  def qSpectrum(self, n_fft: int = 4096, centered: bool = True) -> tuple[Array, Array]:
+  def qSpectrum(self, N_fft: int = 4096, centered: bool = True) -> tuple[Array, Array]:
     """Return a frequency grid and Q(exp(-j*omega))."""
 
-    if n_fft <= 0:
-      raise ValueError(f"n_fft must be positive, got {n_fft}.")
+    if N_fft <= 0:
+      raise ValueError(f"N_fft must be positive, got {N_fft}.")
 
-    omega = 2.0 * np.pi * np.fft.fftfreq(n_fft)
+    omega = 2.0 * np.pi * np.fft.fftfreq(N_fft)
     q_spec = self.qResponse(omega)
 
     if centered:
@@ -170,12 +172,12 @@ class BaseLinearEq(BaseEqualizer):
   def matchedNoisePsd(
     self,
     noise_var: float,
-    n_fft: int = 4096,
+    N_fft: int = 4096,
     centered: bool = True,
   ) -> tuple[Array, Array]:
     """Matched-filter output-noise PSD: R_nn = noise_var Q."""
 
-    omega, q_spec = self.qSpectrum(n_fft=n_fft, centered=centered)
+    omega, q_spec = self.qSpectrum(N_fft=N_fft, centered=centered)
     return omega, noise_var * q_spec
 
   def isNyquist(self, atol: float = 1e-9) -> bool:
@@ -260,8 +262,8 @@ class ZFE(BaseLinearEq):
   response, then builds a finite centered FIR approximation with an IFFT.
   """
 
-  n_taps: int = 129
-  n_fft: int = 65536
+  N_taps: int = 129
+  N_fft: int = 65536
 
   _omega_bins: Array = field(init=False, repr=False)
   _q_bins: Array = field(init=False, repr=False)
@@ -270,15 +272,15 @@ class ZFE(BaseLinearEq):
   def __post_init__(self) -> None:
     super().__post_init__()
 
-    if self.n_taps <= 0 or self.n_taps % 2 == 0:
-      raise ValueError(f"n_taps must be a positive odd integer, got {self.n_taps}.")
-    if self.n_fft < self.n_taps:
-      raise ValueError(f"n_fft must be >= n_taps, got {self.n_fft} < {self.n_taps}.")
+    if self.N_taps <= 0 or self.N_taps % 2 == 0:
+      raise ValueError(f"N_taps must be a positive odd integer, got {self.N_taps}.")
+    if self.N_fft < self.N_taps:
+      raise ValueError(f"N_fft must be >= N_taps, got {self.N_fft} < {self.N_taps}.")
 
     self.design()
 
   def _buildIdealResponse(self) -> None:
-    self._omega_bins = 2.0 * np.pi * np.fft.fftfreq(self.n_fft)
+    self._omega_bins = 2.0 * np.pi * np.fft.fftfreq(self.N_fft)
     q_complex = self.qResponse(self._omega_bins)
 
     imag_peak = float(np.max(np.abs(np.imag(q_complex))))
@@ -289,9 +291,9 @@ class ZFE(BaseLinearEq):
 
     self._q_bins = np.real(q_complex).astype(np.float64)
     q_min = float(np.min(self._q_bins))
-    if q_min <= self.eps:
+    if q_min <= self.eps or self._hasUnitCircleNull(self.q):
       raise ValueError("Ideal ZFE does not have finite noise enhancement because Q has a zero "
-                       f"or nonpositive value on the frequency grid; min(Q) = {q_min:.6e}.")
+                       f"or a numerically singular spectrum, possibly between FFT bins; min(grid Q) = {q_min:.6e}.")
 
     self._w_bins = (1.0 / (self.h_norm * self._q_bins)).astype(self.dtype)
 
@@ -301,9 +303,9 @@ class ZFE(BaseLinearEq):
     self._buildIdealResponse()
 
     w_periodic = np.fft.ifft(self._w_bins)
-    half = self.n_taps // 2
+    half = self.N_taps // 2
     self.w_index = np.arange(-half, half + 1, dtype=int)
-    self.w = w_periodic[np.mod(self.w_index, self.n_fft)].astype(self.dtype)
+    self.w = w_periodic[np.mod(self.w_index, self.N_fft)].astype(self.dtype)
     return self.w.copy()
 
   def frequencyResponse(self, centered: bool = True) -> tuple[Array, Array]:
@@ -390,8 +392,8 @@ class MMSELE(BaseLinearEq):
   """
 
   snr_mfb: float = 10.0
-  n_taps: int = 257
-  n_fft: int = 65536
+  N_taps: int = 257
+  N_fft: int = 65536
 
   _omega_bins: np.ndarray = field(init=False, repr=False)
   _q_bins: np.ndarray = field(init=False, repr=False)
@@ -401,13 +403,13 @@ class MMSELE(BaseLinearEq):
     super().__post_init__()
     if self.snr_mfb <= 0.0:
       raise ValueError("snr_mfb must be positive (linear SNR).")
-    if self.n_taps <= 0 or self.n_taps % 2 != 1 or self.n_fft < self.n_taps:
-      raise ValueError("n_taps must be positive and odd; n_fft >= n_taps.")
+    if self.N_taps <= 0 or self.N_taps % 2 != 1 or self.N_fft < self.N_taps:
+      raise ValueError("N_taps must be positive and odd; N_fft >= N_taps.")
     self.design()
 
   def design(self) -> np.ndarray:
     """Evaluate the ideal response and extract a centered FIR approximation."""
-    self._omega_bins = 2.0 * np.pi * np.fft.fftfreq(self.n_fft)
+    self._omega_bins = 2.0 * np.pi * np.fft.fftfreq(self.N_fft)
     q_complex = self.qResponse(self._omega_bins)
     if np.max(np.abs(q_complex.imag)) > 1e-9:
       raise ValueError("Autocorrelation Q(exp(-j omega)) must be real.")
@@ -417,9 +419,9 @@ class MMSELE(BaseLinearEq):
 
     self._w_bins = 1.0 / (self.h_norm * (self._q_bins + 1.0 / self.snr_mfb))
     w_periodic = np.fft.ifft(self._w_bins)
-    half = self.n_taps // 2
+    half = self.N_taps // 2
     self.w_index = np.arange(-half, half + 1, dtype=int)
-    self.w = w_periodic[np.mod(self.w_index, self.n_fft)].astype(self.dtype)
+    self.w = w_periodic[np.mod(self.w_index, self.N_fft)].astype(self.dtype)
     return self.w.copy()
 
   def frequencyResponse(self, centered: bool = True) -> tuple[np.ndarray, np.ndarray]:

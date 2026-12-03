@@ -56,9 +56,9 @@ class BaseCanonicalDfe(BaseLinearEq):
   """
 
   snr_mfb: float = 10.0
-  n_taps: int = 129
-  n_fft: int = 65536
-  n_fb: Optional[int] = None
+  N_taps: int = 129
+  N_fft: int = 65536
+  N_fb: Optional[int] = None
   constellation: Array = field(default_factory=lambda: np.array([-1.0, 1.0]))
   unbiased: bool = True
   criterion: Literal['mmse', 'zf'] = 'mmse'
@@ -76,12 +76,12 @@ class BaseCanonicalDfe(BaseLinearEq):
     super().__post_init__()
     if self.snr_mfb <= 0.0 or not np.isfinite(self.snr_mfb):
       raise ValueError('snr_mfb must be a positive, finite linear SNR')
-    if self.n_taps <= 0 or self.n_fft < 2 * self.n_taps or self.n_fft % 2:
-      raise ValueError('n_taps must be positive; n_fft must be even and >= 2*n_taps')
+    if self.N_taps <= 0 or self.N_fft < 2 * self.N_taps or self.N_fft % 2:
+      raise ValueError('N_taps must be positive; N_fft must be even and >= 2*N_taps')
     if self.criterion not in ('mmse', 'zf'):
       raise ValueError('criterion must be mmse or zf')
-    if self.n_fb is not None and self.n_fb < 0:
-      raise ValueError('n_fb must be nonnegative or None')
+    if self.N_fb is not None and self.N_fb < 0:
+      raise ValueError('N_fb must be nonnegative or None')
     self.constellation = np.asarray(self.constellation, dtype=self.dtype).reshape(-1)
     if not self.constellation.size or not np.all(np.isfinite(self.constellation)):
       raise ValueError('constellation must contain finite complex symbols')
@@ -89,13 +89,13 @@ class BaseCanonicalDfe(BaseLinearEq):
 
   def design(self) -> Array:
     """Design the ideal spectral response, finite FF, and causal feedback taps."""
-    self._omega_bins = 2 * np.pi * np.fft.fftfreq(self.n_fft)
-    # FFT the indexed Laurent coefficients instead of allocating an n_fft x len(q)
+    self._omega_bins = 2 * np.pi * np.fft.fftfreq(self.N_fft)
+    # FFT the indexed Laurent coefficients instead of allocating an N_fft x len(q)
     # Vandermonde matrix; this is important for long RRC/polyphase pulses.
-    if np.max(np.abs(self.q_index)) >= self.n_fft // 2:
-      raise ValueError('n_fft is too small for the supplied autocorrelation lags')
-    q_periodic = np.zeros(self.n_fft, dtype=np.complex128)
-    np.add.at(q_periodic, np.mod(self.q_index, self.n_fft), self.q)
+    if np.max(np.abs(self.q_index)) >= self.N_fft // 2:
+      raise ValueError('N_fft is too small for the supplied autocorrelation lags')
+    q_periodic = np.zeros(self.N_fft, dtype=np.complex128)
+    np.add.at(q_periodic, np.mod(self.q_index, self.N_fft), self.q)
     q_complex = np.fft.fft(q_periodic)
     if np.max(np.abs(q_complex.imag)) > 1e-9 * max(1.0, np.max(np.abs(q_complex))):
       raise ValueError('Q(D) must be Hermitian: Q(exp(-j*omega)) must be real')
@@ -108,16 +108,8 @@ class BaseCanonicalDfe(BaseLinearEq):
     # An exact unit-circle zero may fall between FFT bins.  For low-degree
     # autocorrelations, inspect the Laurent-polynomial roots as an additional
     # guard against an unstable, non-BIBO zero-forcing inverse.
-    if self.criterion == 'zf':
-      active = np.flatnonzero(np.abs(self.q) > 1e-12 * max(1.0, np.max(np.abs(self.q))))
-      degree = int(np.max(np.abs(self.q_index[active]))) if active.size else 0
-      if 0 < degree <= 8:
-        polynomial = np.zeros(2 * degree + 1, dtype=np.complex128)
-        supported = np.abs(self.q_index) <= degree
-        np.add.at(polynomial, self.q_index[supported] + degree, self.q[supported])
-        zeros_in_d = np.roots(polynomial[::-1])
-        if np.any(np.abs(np.abs(zeros_in_d) - 1.0) < 1e-7):
-          raise ValueError('ZF-DFE channel has a unit-circle spectral null; stable inverse unavailable')
+    if self.criterion == 'zf' and self._hasUnitCircleNull(self.q):
+      raise ValueError('ZF-DFE channel has a unit-circle spectral null; stable inverse unavailable')
 
     # Only the MMSE design adds noise regularization to the channel spectrum.
     regularization = 1.0 / self.snr_mfb if self.criterion == 'mmse' else 0.0
@@ -130,25 +122,25 @@ class BaseCanonicalDfe(BaseLinearEq):
     log_spectrum = np.log(spectrum)
     self.factor_scale = float(np.exp(np.mean(log_spectrum)))
     complex_cepstrum = np.fft.ifft(log_spectrum)
-    causal_cepstrum = np.zeros(self.n_fft, dtype=np.complex128)
-    causal_cepstrum[1:self.n_fft // 2] = complex_cepstrum[1:self.n_fft // 2]
-    causal_cepstrum[self.n_fft // 2] = 0.5 * complex_cepstrum[self.n_fft // 2]
+    causal_cepstrum = np.zeros(self.N_fft, dtype=np.complex128)
+    causal_cepstrum[1:self.N_fft // 2] = complex_cepstrum[1:self.N_fft // 2]
+    causal_cepstrum[self.N_fft // 2] = 0.5 * complex_cepstrum[self.N_fft // 2]
     self._g_bins = np.exp(np.fft.fft(causal_cepstrum))
 
     # The degree of a finite polynomial Q equals the degree of its FIR factor.
     # Ignore padded/near-zero autocorrelation coefficients at the boundaries.
     active = np.flatnonzero(np.abs(self.q) > 1e-11 * max(1.0, np.max(abs(self.q))))
     self._fb_order = int(np.max(np.abs(self.q_index[active]))) if active.size else 0
-    if self._fb_order >= self.n_fft // 2:
-      raise ValueError('n_fft is too small for the channel autocorrelation order')
+    if self._fb_order >= self.N_fft // 2:
+      raise ValueError('N_fft is too small for the channel autocorrelation order')
     full_factor = np.fft.ifft(self._g_bins)[:self._fb_order + 1]
     if abs(full_factor[0] - 1.0) > 1e-6:
-      raise ValueError('failed to obtain monic canonical factor: enlarge n_fft')
+      raise ValueError('failed to obtain monic canonical factor: enlarge N_fft')
     full_factor[0] = 1.0
     self.canonical_factor = np.asarray(full_factor, dtype=self.dtype)
-    n_feedback = self._fb_order if self.n_fb is None else self.n_fb
-    if n_feedback >= self.n_fft // 2:
-      raise ValueError('n_fb must be smaller than n_fft/2')
+    n_feedback = self._fb_order if self.N_fb is None else self.N_fb
+    if n_feedback >= self.N_fft // 2:
+      raise ValueError('N_fb must be smaller than N_fft/2')
     self.feedback_polynomial = np.zeros(n_feedback + 1, dtype=self.dtype)
     overlap = min(n_feedback, self._fb_order) + 1
     self.feedback_polynomial[:overlap] = self.canonical_factor[:overlap]
@@ -156,9 +148,9 @@ class BaseCanonicalDfe(BaseLinearEq):
     # W(D) = 1/(||h|| * factor_scale * G*(D**(-*))) is anticausal.
     # Thus the finite approximation uses nonpositive *physical* FF lags.
     self._w_bins = 1.0 / (self.h_norm * self.factor_scale * np.conj(self._g_bins))
-    self.w_index = np.arange(1 - self.n_taps, 1, dtype=int)
+    self.w_index = np.arange(1 - self.N_taps, 1, dtype=int)
     periodic = np.fft.ifft(self._w_bins)
-    self.w = periodic[np.mod(self.w_index, self.n_fft)].astype(self.dtype)
+    self.w = periodic[np.mod(self.w_index, self.N_fft)].astype(self.dtype)
     return self.w.copy()
 
   @property
@@ -222,18 +214,18 @@ class BaseCanonicalDfe(BaseLinearEq):
       return np.fft.fftshift(self._omega_bins.copy()), np.fft.fftshift(self._w_bins.copy())
     return self._omega_bins.copy(), self._w_bins.copy()
 
-  def feedforwardSamples(self, received: Array, n_symbols: Optional[int] = None) -> Array:
+  def feedforwardSamples(self, received: Array, N_symbols: Optional[int] = None) -> Array:
     """Filter matched-filter output Y[k] using finite indexed feedforward taps."""
     received = np.asarray(received, dtype=self.dtype).reshape(-1)
-    if n_symbols is not None and n_symbols != len(received):
-      raise ValueError('symbol-spaced input length must equal n_symbols')
+    if N_symbols is not None and N_symbols != len(received):
+      raise ValueError('symbol-spaced input length must equal N_symbols')
     return self._filterIndexed(received, self.w, self.w_index, self.dtype)
 
   def apply(
     self,
     received: Array,
     *,
-    n_symbols: Optional[int] = None,
+    N_symbols: Optional[int] = None,
     known_symbols: Optional[Array] = None,
     training_samples: int = 0,
     ideal_feedback: bool = False,
@@ -251,26 +243,26 @@ class BaseCanonicalDfe(BaseLinearEq):
     No coefficient adaptation occurs.  The feedforward part may be noncausal;
     accessing future samples requires practical delay/lookahead and guarding.
     """
-    z = np.asarray(self.feedforwardSamples(received, n_symbols=n_symbols), dtype=self.dtype)
-    n_symbols = len(z)
-    if not 0 <= training_samples <= n_symbols:
-      raise ValueError('training_samples must lie in [0, n_symbols]')
+    z = np.asarray(self.feedforwardSamples(received, N_symbols=N_symbols), dtype=self.dtype)
+    N_symbols = len(z)
+    if not 0 <= training_samples <= N_symbols:
+      raise ValueError('training_samples must lie in [0, N_symbols]')
     if (training_samples or ideal_feedback) and known_symbols is None:
       raise ValueError('known_symbols required for training or ideal_feedback')
     known = None if known_symbols is None else np.asarray(known_symbols, dtype=self.dtype).reshape(-1)
-    if known is not None and len(known) != n_symbols:
+    if known is not None and len(known) != N_symbols:
       raise ValueError('known_symbols must have one element per output symbol')
 
     use_unbiased = self.unbiased if unbiased is None else bool(unbiased)
     scale = self.alpha()
     feedback = self.actualFeedbackTaps(unbiased=use_unbiased)
     history = np.zeros(len(feedback), dtype=self.dtype)
-    decision_input = np.empty(n_symbols, dtype=self.dtype)
-    slicer_input = np.empty(n_symbols, dtype=self.dtype)
-    decisions = np.empty(n_symbols, dtype=self.dtype)
-    feedback_used = np.empty(n_symbols, dtype=self.dtype)
+    decision_input = np.empty(N_symbols, dtype=self.dtype)
+    slicer_input = np.empty(N_symbols, dtype=self.dtype)
+    decisions = np.empty(N_symbols, dtype=self.dtype)
+    feedback_used = np.empty(N_symbols, dtype=self.dtype)
 
-    for k in range(n_symbols):
+    for k in range(N_symbols):
       # In the unbiased realization, the 1/alpha multiplier is BEFORE feedback.
       feedforward_value = z[k] / scale if use_unbiased else z[k]
       decision_input[k] = feedforward_value + np.dot(feedback, history)

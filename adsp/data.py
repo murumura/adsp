@@ -29,7 +29,7 @@ def symbols(n_samples, *, rng, kind="qpsk", energy=1.0):
   raise ValueError("kind must be bpsk, qpsk, qam4, or qam16.")
 
 
-def add_noise(x, *, rng, noise_var=None, snr_db=None):
+def addNoise(x, *, rng, noise_var=None, snr_db=None):
   """Add proper complex noise to a complex stream, or real noise to a real stream."""
   x = np.asarray(x)
   if (noise_var is None) == (snr_db is None):
@@ -40,7 +40,7 @@ def add_noise(x, *, rng, noise_var=None, snr_db=None):
   return x + noise, float(noise_var)
 
 
-def ar_process(n_samples, *, rng, coefficients, variance=1.0, burn_in=0):
+def arProcess(n_samples, *, rng, coefficients, variance=1.0, burn_in=0):
   """x[k] = sum_i coefficients[i] x[k-i-1] + innovation[k].
 
   variance is the stationary process variance, not the innovation variance.
@@ -100,14 +100,14 @@ def delay(x, n_samples):
   return y
 
 
-def system_identification(n_samples, *, rng, h, pole=0.0, input_kind="gaussian", input_variance=1.0, noise_var=1e-4,
+def systemIdentification(n_samples, *, rng, h, pole=0.0, input_kind="gaussian", input_variance=1.0, noise_var=1e-4,
                           burn_in=0, coefficient_convention="physical"):
   """FIR identification with physical h or stored weights for y = w^H x."""
   h = np.asarray(h)
   if h.ndim != 1 or not len(h):
     raise ValueError("h must be a nonempty vector.")
   if input_kind == "gaussian":
-    x = ar_process(n_samples, rng=rng, coefficients=[pole], variance=input_variance, burn_in=burn_in)
+    x = arProcess(n_samples, rng=rng, coefficients=[pole], variance=input_variance, burn_in=burn_in)
   elif input_kind == "complex_gaussian":
     if pole != 0:
       raise ValueError("Colored complex Gaussian input is not configured by this generator.")
@@ -118,7 +118,7 @@ def system_identification(n_samples, *, rng, h, pole=0.0, input_kind="gaussian",
     raise ValueError("coefficient_convention must be physical or stored.")
   physical = h if coefficient_convention == "physical" else np.conj(h)
   clean = lfilter(physical, [1.0], x)
-  desired, _ = add_noise(clean, rng=rng, noise_var=noise_var)
+  desired, _ = addNoise(clean, rng=rng, noise_var=noise_var)
   return SampleBatch(x, desired, clean=clean, true_weights=np.conj(physical), info={
     "h": physical,
     "pole": pole,
@@ -134,11 +134,11 @@ def prediction(process, *, horizon=1, true_weights=None, info=None):
   return SampleBatch(process[:-horizon], process[horizon:], true_weights=true_weights, info=info or {})
 
 
-def ar_prediction(n_samples, *, rng, coefficients, variance=1.0, burn_in=0, observation_snr_db=None):
-  process = ar_process(n_samples + 1, rng=rng, coefficients=coefficients, variance=variance, burn_in=burn_in)
+def arPrediction(n_samples, *, rng, coefficients, variance=1.0, burn_in=0, observation_snr_db=None):
+  process = arProcess(n_samples + 1, rng=rng, coefficients=coefficients, variance=variance, burn_in=burn_in)
   noise_var = 0.0
   if observation_snr_db is not None:
-    process, noise_var = add_noise(process, rng=rng, snr_db=observation_snr_db)
+    process, noise_var = addNoise(process, rng=rng, snr_db=observation_snr_db)
   return prediction(
     process, true_weights=np.asarray(coefficients) if observation_snr_db is None else None, info={
       "observation_noise_var": noise_var,
@@ -147,9 +147,9 @@ def ar_prediction(n_samples, *, rng, coefficients, variance=1.0, burn_in=0, obse
     })
 
 
-def sinusoid_prediction(n_samples, *, rng, noise_var=1.0, horizon=1):
+def sinusoidPrediction(n_samples, *, rng, noise_var=1.0, horizon=1):
   clean = sinusoids(n_samples + horizon, frequencies=(0.1, 0.025), amplitudes=(-np.sqrt(2), np.sqrt(2)))
-  observed, _ = add_noise(clean, rng=rng, noise_var=noise_var)
+  observed, _ = addNoise(clean, rng=rng, noise_var=noise_var)
   batch = prediction(observed, horizon=horizon)
   batch.info.update({"clean_process": clean, "noise_var": noise_var, "horizon": horizon})
   return batch
@@ -157,7 +157,7 @@ def sinusoid_prediction(n_samples, *, rng, noise_var=1.0, horizon=1):
 
 def denoising(n_samples, *, rng, frequency=0.1, snr_db=-10.0):
   clean = sinusoids(n_samples, frequencies=(frequency, ))
-  observed, noise_var = add_noise(clean, rng=rng, snr_db=snr_db)
+  observed, noise_var = addNoise(clean, rng=rng, snr_db=snr_db)
   return SampleBatch(observed, clean, clean=clean, info={"noise_var": noise_var, "frequency": frequency})
 
 
@@ -180,7 +180,7 @@ def equalization(n_samples, *, rng, h, decision_delay=5, symbol_kind="qpsk", sym
       raise ValueError("snr_linear must be positive.")
     noise_var = float(np.mean(np.abs(clean[prefix:])**2)) / snr_linear
   if noise_exponent is None:
-    received, _ = add_noise(clean, rng=rng, noise_var=noise_var)
+    received, _ = addNoise(clean, rng=rng, noise_var=noise_var)
   else:
     if np.iscomplexobj(clean):
       raise ValueError("This spectral-noise example expects a real channel.")
@@ -227,7 +227,7 @@ def tracking(n_samples, *, rng, initial_weights, coefficient_memory=0.999, coeff
   return SampleBatch(x, desired, true_weights=history, info={"noise_var": noise_var})
 
 
-def matched_filter(n_samples, *, rng, equalizer, h, symbol_energy=1.0, noise_var=0.1, symbol_kind="qam16"):
+def matchedFilter(n_samples, *, rng, equalizer, h, symbol_energy=1.0, noise_var=0.1, symbol_kind="qam16"):
   """Matched-filter model with colored noise R_nn=noise_var*Q, including two-sided signal taps."""
   desired = symbols(n_samples, rng=rng, kind=symbol_kind, energy=symbol_energy)
   clean = equalizer.matchedFilterSignal(desired)
@@ -236,7 +236,7 @@ def matched_filter(n_samples, *, rng, equalizer, h, symbol_energy=1.0, noise_var
   return SampleBatch(clean + colored, desired, clean=clean, info={"noise_var": noise_var})
 
 
-def pulse_channel(n_samples, *, rng, g_index, g, oversampling=2, symbol_energy=1.0, noise_var=0.1, symbol_kind="qam16"):
+def pulseChannel(n_samples, *, rng, g_index, g, oversampling=2, symbol_energy=1.0, noise_var=0.1, symbol_kind="qam16"):
   """Pulse-shaped high-rate reception; each target has oversampling input samples.
 
   noise_var follows the continuous-time N0/2 convention of BaseFse. The variance
@@ -245,5 +245,5 @@ def pulse_channel(n_samples, *, rng, g_index, g, oversampling=2, symbol_energy=1
   from .equalization.pulses import sampleChannelOutput
   desired = symbols(n_samples, rng=rng, kind=symbol_kind, energy=symbol_energy)
   clean = sampleChannelOutput(desired, g_index, g, oversampling)
-  received, _ = add_noise(clean, rng=rng, noise_var=oversampling * noise_var)
+  received, _ = addNoise(clean, rng=rng, noise_var=oversampling * noise_var)
   return SampleBatch(received, desired, input_rate=oversampling, info={"noise_var": noise_var})

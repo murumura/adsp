@@ -179,17 +179,17 @@ def constellation(series, *, start=0, title="Constellation", limit=6000):
   return fig
 
 
-def frequency_response(taps, *, title="Frequency response", ax=None, n_fft=2048):
+def frequency_response(taps, *, title="Frequency response", ax=None, N_fft=2048):
   series = {}
   for label, value in taps.items():
-    freq, response = freqz(value, worN=n_fft, fs=1.0)
+    freq, response = freqz(value, worN=N_fft, fs=1.0)
     series[label] = (freq, response)
   return lines(series, ax=ax, title=title, xlabel="Frequency (cycles/sample)", ylabel="Magnitude (dB)",
                scale="amplitude_db")
 
 
-def spectrum(series, *, title="Power spectral density", ax=None, n_fft=1024, segment_length=256):
-  powers = {label: stats.psd(value, n_fft=n_fft, segment_length=segment_length) for label, value in series.items()}
+def spectrum(series, *, title="Power spectral density", ax=None, N_fft=1024, segment_length=256):
+  powers = {label: stats.psd(value, N_fft=N_fft, segment_length=segment_length) for label, value in series.items()}
   return lines(powers, ax=ax, title=title, xlabel="Frequency (cycles/sample)", ylabel="PSD (dB / cycles/sample)",
                scale="db")
 

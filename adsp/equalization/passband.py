@@ -9,7 +9,7 @@ from adsp.equalization.fse import BaseFse
 from adsp.equalization.pulses import _requireScipy
 
 
-def analyticFromReal(passband: Array) -> Array:
+def analyticFromRealPassband(passband: Array) -> Array:
   """Ideal finite-record Hilbert phase splitter used for illustration."""
   _requireScipy()
   real = np.asarray(passband)
@@ -19,7 +19,12 @@ def analyticFromReal(passband: Array) -> Array:
 
 
 def complexToPassband(baseband: Array, carrier_cycles_per_sample: float) -> tuple[Array, Array]:
-  """Return real passband and its ideal analytic representation."""
+  """Return real passband and its ideal analytic representation.
+
+  For Hilbert reconstruction from the real signal, the shifted baseband
+  spectrum must lie strictly between DC and the high-rate Nyquist frequency.
+  Finite-record edge effects still require guards in that reconstruction.
+  """
   u = np.asarray(baseband, dtype=np.complex128).reshape(-1)
   if not 0.0 < carrier_cycles_per_sample < 0.5:
     raise ValueError("carrier must be between 0 and 0.5 cycles/high-rate sample")
@@ -32,7 +37,7 @@ def passbandEquivalentOutput(
   fse: BaseFse,
   analytic_passband: Array,
   carrier_cycles_per_sample: float,
-  n_symbols: int,
+  N_symbols: int,
 ) -> Array:
   """Apply carrier-shifted FSE taps to an analytic passband signal
   and return the demodulated symbol-rate equivalent output."""
@@ -40,9 +45,9 @@ def passbandEquivalentOutput(
   lag, coeff = fse.compositeTaps()
   shifted = coeff * np.exp(2j * np.pi * carrier_cycles_per_sample * lag)
   full = fftconvolve(np.asarray(analytic_passband, dtype=np.complex128), shifted, mode="full")
-  sample_times = fse.oversampling * np.arange(n_symbols, dtype=int)
+  sample_times = fse.oversampling * np.arange(N_symbols, dtype=int)
   loc = sample_times - lag[0]
-  out = np.zeros(n_symbols, dtype=np.complex128)
+  out = np.zeros(N_symbols, dtype=np.complex128)
   valid = (loc >= 0) & (loc < len(full))
   out[valid] = full[loc[valid]]
   out *= np.exp(-2j * np.pi * carrier_cycles_per_sample * sample_times)
@@ -86,5 +91,5 @@ def demodulateSymbols(
 
 
 __all__ = [
-  'analyticFromReal', 'complexToPassband', 'passbandEquivalentOutput', 'splitStaggeredStreams', 'demodulateSymbols'
+  'analyticFromRealPassband', 'complexToPassband', 'passbandEquivalentOutput', 'splitStaggeredStreams', 'demodulateSymbols'
 ]

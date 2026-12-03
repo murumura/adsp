@@ -22,7 +22,7 @@ class ErrorFeedbackLatticeRlsEq(BaseDfe):
     equalizer delay L: 18
 
   This is a linear equalizer, not a decision-feedback equalizer.
-  Therefore n_fb must be zero.
+  Therefore N_fb must be zero.
 
   Notes:
     lrls_engine.w : lattice feedforward coefficients v_i(k)
@@ -30,8 +30,8 @@ class ErrorFeedbackLatticeRlsEq(BaseDfe):
   """
 
   dtype: object = np.complex128
-  n_ff: int = 26
-  n_fb: int = 0
+  N_ff: int = 26
+  N_fb: int = 0
   lam: float = 0.99
   epsilon: float = 0.1
   eps: float = 1e-12
@@ -47,11 +47,11 @@ class ErrorFeedbackLatticeRlsEq(BaseDfe):
   def __post_init__(self):
     super().__post_init__()
 
-    if self.n_fb != 0:
-      raise ValueError("Diniz Example 7.2 is a linear equalizer; n_fb must be 0.")
+    if self.N_fb != 0:
+      raise ValueError("Diniz Example 7.2 is a linear equalizer; N_fb must be 0.")
 
-    if self.n_ff <= 0:
-      raise ValueError("n_ff must be positive.")
+    if self.N_ff <= 0:
+      raise ValueError("N_ff must be positive.")
 
     if self.init_coef is not None and np.any(np.abs(self.w) > self.eps):
       raise ValueError("Nonzero direct-form init_coef is not supported for the LRLS initialization.")
@@ -60,7 +60,7 @@ class ErrorFeedbackLatticeRlsEq(BaseDfe):
       raise ImportError("ErrorFeedbackLatticeRlsEq requires the adspfilter module.")
 
     self.lrls_engine = adspfilter.ErrorFeedbackLatticeRLS(
-      filter_order=self.n_ff - 1,
+      filter_order=self.N_ff - 1,
       lam=self.lam,
       epsilon=self.epsilon,
       eps=self.eps,
@@ -78,10 +78,10 @@ class ErrorFeedbackLatticeRlsEq(BaseDfe):
     self.resetBuffers()
     self.lrls_engine.resetState()
 
-    self.w = np.zeros(self.n_ff, dtype=self.dtype)
+    self.w = np.zeros(self.N_ff, dtype=self.dtype)
 
     # wb_prev[i] = w_b(k-1, i), a vector with i coefficients.
-    self.wb_prev = [np.zeros(i, dtype=np.float64) for i in range(self.n_ff + 1)]
+    self.wb_prev = [np.zeros(i, dtype=np.float64) for i in range(self.N_ff + 1)]
 
   def latticeToDirect(self):
     """
@@ -104,7 +104,7 @@ class ErrorFeedbackLatticeRlsEq(BaseDfe):
     wb_cur = [np.zeros(0, dtype=np.float64)]
     w_direct = np.zeros(0, dtype=np.float64)
 
-    for i in range(self.n_ff):
+    for i in range(self.N_ff):
       # Eq. (7.63): direct joint-process coefficient vector of order i+1.
       basis_i = np.concatenate([-wb_cur[i], [1.0]])
       w_direct = np.concatenate([w_direct, [0.0]]) + v[i] * basis_i
@@ -159,7 +159,7 @@ class ErrorFeedbackLatticeRlsEq(BaseDfe):
     e_hist = np.zeros(n_samples, dtype=np.float64)
     post_y_hist = np.zeros(n_samples, dtype=np.float64)
     post_e_hist = np.zeros(n_samples, dtype=np.float64)
-    w_hist = np.zeros((n_samples + 1, self.n_ff), dtype=np.float64)
+    w_hist = np.zeros((n_samples + 1, self.N_ff), dtype=np.float64)
 
     w_hist[0] = np.real(self.w)
 

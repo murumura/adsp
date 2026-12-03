@@ -132,7 +132,7 @@ class QuantizedLMS(BaseLMS):
       is_stable=is_stable,
       lambda_max=lam_max,
       lambda_min=lam_min,
-      eigenvalue_spread=spread,
+      eigenvalueSpread=spread,
       trace_R=tr,
       theoretical_misadjustment=misadj,
       quantization_step=q_step,
@@ -158,7 +158,7 @@ class QuantizedLMS(BaseLMS):
       print("\nEIGENVALUE PROPERTIES:")
       print(f"  λ_max: {a['lambda_max']:.6f}")
       print(f"  λ_min: {a['lambda_min']:.6f}")
-      print(f"  Spread: {a['eigenvalue_spread']:.2f}")
+      print(f"  Spread: {a['eigenvalueSpread']:.2f}")
 
     if a["trace_R"] is not None:
       print("\nSTEADY-STATE PERFORMANCE:")

@@ -9,11 +9,11 @@ def channel(width):
   return 0.5 * (1 + np.cos(2 * np.pi / width * (n - 2)))
 
 
-def channel_covariance(h, *, n_taps=11, noise_var=0.001):
+def channel_covariance(h, *, N_taps=11, noise_var=0.001):
   h = np.asarray(h)
   positive_lags = np.correlate(h, h, mode="full")[len(h) - 1:]
-  first_column = np.zeros(n_taps, dtype=np.result_type(h, complex))
-  first_column[:min(n_taps, len(h))] = positive_lags[:n_taps]
+  first_column = np.zeros(N_taps, dtype=np.result_type(h, complex))
+  first_column[:min(N_taps, len(h))] = positive_lags[:N_taps]
   first_column[0] += noise_var
   return toeplitz(first_column)
 

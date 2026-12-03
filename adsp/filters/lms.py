@@ -81,7 +81,7 @@ class LMS(BaseLMS):
       max_stable_mu_trace=float(bound_tr),
       suggested_conservative_mu=float(safe_mu),
       suggested_aggressive_mu=float(aggressive_mu),
-      eigenvalue_spread=float(spread),
+      eigenvalueSpread=float(spread),
       convergence_warning=bool(spread > 100.0),
       theoretical_misadjustment=float(misadj),
       lambda_max=float(lam_max),
@@ -103,7 +103,7 @@ class LMS(BaseLMS):
     print("\nEIGENVALUE ANALYSIS:")
     print(f"  Max eigenvalue (lambda_max): {a['lambda_max']:.6f}")
     print(f"  Min eigenvalue (lambda_min): {a['lambda_min']:.6f}")
-    print(f"  Eigenvalue spread: {a['eigenvalue_spread']:.2f}")
+    print(f"  Eigenvalue spread: {a['eigenvalueSpread']:.2f}")
     if a["convergence_warning"]:
       print("  WARNING: High eigenvalue spread will slow convergence")
 

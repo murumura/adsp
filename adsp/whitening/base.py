@@ -28,7 +28,7 @@ class BaseWhitener:
   eps: float = 1e-12
 
   # Structural state
-  n_taps: int = field(init=False)
+  N_taps: int = field(init=False)
   coef: np.ndarray = field(init=False)
   buf: np.ndarray = field(init=False)
 
@@ -40,8 +40,8 @@ class BaseWhitener:
       raise ValueError("Whitening filter must have at least one coefficient.")
 
     self.coef = coef.copy()
-    self.n_taps = int(coef.size)
-    self.buf = np.zeros(max(self.n_taps - 1, 0), dtype=np.complex64)
+    self.N_taps = int(coef.size)
+    self.buf = np.zeros(max(self.N_taps - 1, 0), dtype=np.complex64)
 
     self.resetStates()
 
@@ -60,7 +60,7 @@ class BaseWhitener:
     """
     y = self.coef[0] * new_x
 
-    if self.n_taps > 1:
+    if self.N_taps > 1:
       y += np.dot(self.coef[1:], self.buf)
 
       self.buf[1:] = self.buf[:-1]

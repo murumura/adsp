@@ -5,11 +5,30 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .datasets import SampleBatch
-from .statistics import normalized_lattice_error, tail_mean
+from .statistics import normalizedLatticeError, tailMean
 
 
 @dataclass
 class RunResult:
+  """Standardized evaluation container for fixed and adaptive equalizers.
+
+  Attributes:
+    name: Display label for tables and figures.
+    index: Symbol-rate sample index vector (0 .. N-1).
+    x: Recorded input features aligned to symbol count (e.g., paired [I, Q] columns).
+    d: Reference target symbol sequence.
+    y: Equalizer output sequence.
+    e: Instantaneous estimation error ``d - y``.
+    metric_error: Error vector used for MSE evaluation (may differ from ``e`` if
+      a separate clean reference is evaluated).
+    valid: Boolean mask excluding training windows and filter edge transients.
+    w_hist: Optional trajectory of adaptive weights over time.
+    w_final: Optional final weight snapshot after adaptation.
+    msd: Optional mean-square deviation trajectory against optimal weights.
+    coefficient_space: Convention tag (e.g., ``"direct"``, ``"inband_real_paths"``).
+    extras: Auxiliary diagnostics such as sparse ``"training_mse"`` traces.
+  """
+
   name: str
   index: np.ndarray
   x: np.ndarray
@@ -22,11 +41,12 @@ class RunResult:
   w_final: np.ndarray | None = None
   msd: np.ndarray | None = None
   coefficient_space: str = "direct"
-  extras: dict = field(default_factory=dict)
+  extras: dict[str, Any] = field(default_factory=dict)
 
   @property
-  def mse(self):
-    return np.abs(self.metric_error)**2
+  def mse(self) -> np.ndarray:
+    """Per-symbol squared error magnitude ``|metric_error|^2``."""
+    return np.abs(self.metric_error) ** 2
 
 
 @dataclass
@@ -42,7 +62,7 @@ class EnsembleResult:
   extras: dict = field(default_factory=dict)
 
 
-def _lattice_run(model, batch, *, trace_keys=()):
+def _latticeRun(model, batch, *, trace_keys=()):
   """Convert error definitions without altering the algorithm recursions."""
   from .filters.lattice import NormalizedLatticeRLS, APrioriLatticeRLS
   normalized = isinstance(model, NormalizedLatticeRLS)
@@ -57,7 +77,7 @@ def _lattice_run(model, batch, *, trace_keys=()):
   for k, (xk, dk) in enumerate(zip(x, desired)):
     state = model.step(float(xk), float(dk))
     if normalized:
-      error[k] = normalized_lattice_error(state, eps=model.eps)
+      error[k] = normalizedLatticeError(state, eps=model.eps)
       normalized_errors.append(state["e_bar"])
     elif apriori:
       error[k] = state["e"]
@@ -83,7 +103,7 @@ def _lattice_run(model, batch, *, trace_keys=()):
   return y, error, weights, extras
 
 
-def _sliding_run(model, batch, *, adapt):
+def _slidingRun(model, batch, *, adapt):
   y, error = np.empty(len(batch.d)), np.empty(len(batch.d))
   weights = np.empty((len(batch.d) + 1, model.n_coef))
   transformed = np.empty((len(batch.d), model.n_coef))
@@ -119,10 +139,10 @@ def run(model, batch, *, name=None, adapt=True, metric="prediction", trace_keys=
   if isinstance(model, BaseLatticeRLS):
     if not adapt:
       raise ValueError("Frozen lattice evaluation requires a reconstructed direct-form equalizer.")
-    y, error, weights, extras = _lattice_run(model, batch, trace_keys=trace_keys)
+    y, error, weights, extras = _latticeRun(model, batch, trace_keys=trace_keys)
     coefficient_space = "normalized_lattice" if weights is None else "lattice"
   elif isinstance(model, SlidingDctLMS):
-    y, error, weights, extras = _sliding_run(model, batch, adapt=adapt)
+    y, error, weights, extras = _slidingRun(model, batch, adapt=adapt)
     coefficient_space = "sliding_dct"
   else:
     if isinstance(model, ErrorFeedbackLatticeRlsEq):
@@ -243,7 +263,7 @@ def evaluate(model, batch, *, name=None, guard=0):
     raise ValueError("Only FSE models support multirate batches.")
   if isinstance(model, BaseFse) and batch.input_rate != model.oversampling:
     raise ValueError("The batch input_rate must match the FSE oversampling factor.")
-  output = model(batch.x, n_symbols=len(batch.d)) if isinstance(model, BaseFse) else model(batch.x)
+  output = model(batch.x, N_symbols=len(batch.d)) if isinstance(model, BaseFse) else model(batch.x)
   output = np.asarray(output)
   if output.shape != batch.d.shape or guard < 0 or 2 * guard >= len(output):
     raise ValueError("Output must match d and guard must leave at least one valid sample.")
@@ -256,21 +276,69 @@ def evaluate(model, batch, *, name=None, guard=0):
                    error, error, valid, coefficient_space="physical_fir")
 
 
-def fit_inband(model, i_stream, q_stream, desired, *, start=140, stop=3200, epochs=3, name="Nyquist inband"):
-  """Supervised inband training followed by fixed-coefficient evaluation of the full record.
+def fitInband(
+  model: NyquistInband,
+  i_stream: np.ndarray,
+  q_stream: np.ndarray,
+  desired: np.ndarray,
+  *,
+  start: int = 140,
+  stop: int = 3200,
+  epochs: int = 3,
+  name: str = "Nyquist inband",
+) -> RunResult:
+  """Run supervised inband training followed by frozen-weight full evaluation.
 
-  valid marks only held-out symbols after stop. This result reports evaluation
-  error, while extras['training_mse'] contains the sparse update trace.
+  Workflow:
+    1. Train the four real FIR paths via ``model.fitNlms`` on ``[start, stop)``.
+    2. Freeze weights and filter the entire record via ``model.apply``.
+    3. Mask ``valid`` strictly to held-out symbols ``[stop + 200, N - 200)`` so
+       downstream metrics exclude both the training window and FIR edge effects.
+
+  Note:
+    ``result.e`` and ``result.mse`` reflect frozen-coefficient evaluation across
+    the full sequence, while ``result.extras['training_mse']`` preserves the
+    sparse squared-error trace logged during NLMS adaptation.
   """
-  desired = np.asarray(desired)
-  model.fitNlms(i_stream, q_stream, desired, start=start, stop=stop, epochs=epochs)
-  output = model.apply(i_stream, q_stream, len(desired))
-  error = desired - output
-  index = np.arange(len(desired))
-  valid = (index >= stop + 200) & (index < len(desired) - 200)
-  return RunResult(name, index, np.column_stack([i_stream[:len(desired)],
-                                                 q_stream[:len(desired)]]), desired, output, error, error, valid,
-                   coefficient_space="inband_real_paths", extras={"training_mse": np.asarray(model.trace)})
+  desired_arr = np.asarray(desired)
+  n_symbols = len(desired_arr)
+
+  # Step 1: Supervised NLMS adaptation on the training segment.
+  model.fitNlms(
+    i_stream,
+    q_stream,
+    desired_arr,
+    start=start,
+    stop=stop,
+    epochs=epochs,
+  )
+
+  # Step 2: Fixed-coefficient inference over all symbol instants.
+  output = model.apply(i_stream, q_stream, n_symbols)
+  error = desired_arr - output
+
+  # Step 3: Build held-out validation mask (with 200-symbol post-train & tail guards).
+  index = np.arange(n_symbols, dtype=int)
+  valid = (index >= stop + 200) & (index < n_symbols - 200)
+
+  paired_inputs = np.column_stack([
+    i_stream[:n_symbols],
+    q_stream[:n_symbols],
+  ])
+
+  return RunResult(
+    name=name,
+    index=index,
+    x=paired_inputs,
+    d=desired_arr,
+    y=output,
+    e=error,
+    metric_error=error,
+    valid=valid,
+    w_final=model.w.copy(),
+    coefficient_space="inband_real_paths",
+    extras={"training_mse": np.asarray(model.trace)},
+  )
 
 
 def summary(results, *, tail=200, noise_floor=None):
@@ -280,8 +348,8 @@ def summary(results, *, tail=200, noise_floor=None):
     values = result.mse[result.valid]
     if not len(values):
       raise ValueError(f"{name} has no valid samples.")
-    mse = tail_mean(values, tail=tail)
-    msd = "—" if result.msd is None else f"{tail_mean(result.msd[result.valid], tail=tail):.5g}"
+    mse = tailMean(values, tail=tail)
+    msd = "—" if result.msd is None else f"{tailMean(result.msd[result.valid], tail=tail):.5g}"
     update = result.extras.get("update_flags")
     update_rate = "—" if update is None else f"{100 * np.mean(update):.2f}%"
     print(f"{name:<34} {mse:12.5g} {msd:>12} {update_rate:>12}")
